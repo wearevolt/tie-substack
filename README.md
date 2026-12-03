@@ -71,6 +71,8 @@ cookie source and the pinned identity.
   `confirm_shared_identity` overrides it on the user's explicit ask. Every tool's `client`
   parameter tells the model to ask when more than one client is registered and the request
   names none.
+- `list_drafts` with `status: scheduled` (0.9.1) lists the posts scheduled to publish, soonest
+  first, each with `scheduled_for`; plain drafts stay the default.
 
 The cookie is a full-access credential for the Substack account that owns the session:
 treat the session files like passwords.

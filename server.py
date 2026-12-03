@@ -1166,6 +1166,8 @@ def draft_summary(draft, pub_url=None):
                 trigger = s["trigger_at"]
                 break
         summary["scheduled_for"] = trigger
+    elif "trigger_at" in draft:  # post_management/scheduled rows
+        summary["scheduled_for"] = draft.get("trigger_at")
     else:
         summary["scheduled_for_note"] = "not in this payload; call get_draft to read it"
     if pub_url:
@@ -1682,8 +1684,9 @@ TOOLS = [
     {
         "name": "list_drafts",
         "scope": "publication",
-        "description": "Recent DRAFTS only, newest first (limit <= 25). A narrower projection than get_draft; per-field notes say what is absent.",
-        "inputSchema": _pub_schema({"limit": {"type": "integer", "default": 10, "minimum": 1, "maximum": 25}}),
+        "description": "Recent DRAFTS, newest first (limit <= 25); status=scheduled lists the posts scheduled to publish instead, soonest first, each with scheduled_for. A narrower projection than get_draft; per-field notes say what is absent.",
+        "inputSchema": _pub_schema({"limit": {"type": "integer", "default": 10, "minimum": 1, "maximum": 25},
+                                    "status": {"type": "string", "enum": ["draft", "scheduled"], "default": "draft"}}),
     },
     {
         "name": "publish_draft",
@@ -2236,6 +2239,16 @@ def tool_get_draft(args, api, ctx):
 
 def tool_list_drafts(args, api, ctx):
     limit = max(1, min(25, int(args.get("limit") or 10)))
+    status = args.get("status") or "draft"
+    if status == "scheduled":
+        data = notes_call(api, "GET", "post_management/scheduled", base=api.publication_url,
+                          params={"offset": 0, "limit": limit, "order_by": "trigger_at",
+                                  "order_direction": "asc"}) or {}
+        posts = _items(data.get("posts"))
+        posts.sort(key=lambda p: p.get("trigger_at") or "")
+        return text_result([draft_summary(p, ctx["publication"]) for p in posts], ctx)
+    if status != "draft":
+        raise ValueError("status must be 'draft' or 'scheduled'")
     drafts = unwrap_items(api.get_drafts(filter="draft", limit=limit), "posts", "drafts", "results")
     drafts.sort(key=lambda d: ((d.get("draft_updated_at") or d.get("draft_created_at") or "")
                                if isinstance(d, dict) else ""), reverse=True)

@@ -148,6 +148,7 @@ class FakeNotes:
         self.drop_cards = self.publish_on_patch = self.reauth = False
         self.rate_limit = 0  # this many next requests answer 429
         self.urls, self.note_stats, self.posts, self.traffic = [], {}, [], {}
+        self.scheduled = []
         self.reading_hours = {"sessions_by_utc_hour_of_week": [0] * 168}
 
     def request(self, method, url, json=None, params=None, sid=None):
@@ -201,6 +202,9 @@ class FakeNotes:
             start, n = int(params["offset"]), int(params["limit"])
             return FakeResponse(200, {"posts": self.posts[start:start + n], "offset": start, "limit": n,
                                       "total": len(self.posts), "isCapped": False})
+        if method == "GET" and path == "post_management/scheduled":
+            return FakeResponse(200, {"posts": self.scheduled[:int(params["limit"])], "offset": 0,
+                                      "limit": int(params["limit"]), "total": len(self.scheduled), "isCapped": False})
         if method == "GET" and path == "publication/stats/reading_hours":
             return FakeResponse(200, self.reading_hours)
         if method == "GET" and path.startswith("post_management/detail/"):
@@ -1229,6 +1233,21 @@ check("list_post_stats: post fields and stats, reactions and comments from the p
       {"title": "Post 1", "url": "https://alpha.substack.com/p/post-1", "views": 10, "opens": 1, "open_rate": 0.5,
        "shares": 2, "reactions": 1, "comments": 1})
 check("list_post_stats: limit clamped to 50", payload(srv.dispatch_tool("list_post_stats", dict(NA, limit=500)))["limit"], 50)
+FAKE_NOTES.scheduled = [
+    {"id": 401, "draft_title": "Later", "slug": "later", "trigger_at": "2026-12-10T09:00:00.000Z", "should_send_email": True},
+    {"id": 400, "draft_title": "Sooner", "slug": "sooner", "trigger_at": "2026-12-04T17:17:00.000Z", "should_send_email": False}]
+FAKE_NOTES.urls.clear()
+ls = payload(srv.dispatch_tool("list_drafts", dict(NA, status="scheduled")))["items"]
+check("list_drafts scheduled: soonest first with scheduled_for, from the publication's API",
+      ([(d["draft_id"], d["scheduled_for"], d["send_email"]) for d in ls], FAKE_NOTES.requests[-1][3]["order_by"],
+       {u.split("/api/v1/")[0] for u in FAKE_NOTES.urls}, "scheduled_for_note" in ls[0]),
+      ([(400, "2026-12-04T17:17:00.000Z", False), (401, "2026-12-10T09:00:00.000Z", True)], "trigger_at",
+       {"https://alpha.substack.com"}, False))
+FAKE_NOTES.urls.clear()
+check("list_drafts default: plain drafts, post_management not asked",
+      (len(payload(srv.dispatch_tool("list_drafts", dict(NA)))["items"]), FAKE_NOTES.urls), (1, []))
+raises("list_drafts: an unknown status is refused", lambda: srv.dispatch_tool("list_drafts", dict(NA, status="sent")),
+       ValueError, ["status"])
 gp = payload(srv.dispatch_tool("get_post_stats", dict(NA, post_id=300)))
 check("get_post_stats: first week by day and traffic",
       (gp["views"], gp["first_week_daily"], gp["traffic"]),
