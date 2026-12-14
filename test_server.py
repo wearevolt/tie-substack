@@ -600,8 +600,11 @@ def unseal(text):
     return version, key_id, raw[:32], json.loads(raw[32:])
 
 
+check("the built-in key is a key id and 32 bytes", (srv.seal_key()[0], len(srv.seal_key()[1])), (srv.SEAL_KEY_ID, 32))
+_built_in, srv.SEAL_KEY_ID = srv.SEAL_KEY_ID, None
 raises("no key in the build and none in the environment: refused before any request",
        lambda: srv.dispatch_tool("export_session", {"client": "beta"}), srv.ClientError, ["no key", "nothing was sealed"])
+srv.SEAL_KEY_ID = _built_in
 for bad in ("k1", "k1:not-base64!", "k.1:" + srv.base64.b64encode(SEAL_PUB).decode(), "k1:" + srv.base64.b64encode(b"short").decode(),
             "k1\n:" + srv.base64.b64encode(SEAL_PUB).decode()):
     os.environ["TIE_SUBSTACK_SEAL_KEY"] = bad

@@ -106,8 +106,8 @@ SERVER_NAME = "tie-substack"
 SERVER_VERSION = "0.10.0"
 # Public keys of the marketing server's session store, by key id; export_session seals for
 # SEAL_KEY_ID. Public by nature: they seal, only the server's private key opens.
-SEAL_KEYS = {}
-SEAL_KEY_ID = None
+SEAL_KEYS = {"k1": "2GHsrTLDSzgBGcAva5VkVbHFmSw2LgmtCYHQ98nwOC8="}
+SEAL_KEY_ID = "k1"
 SEAL_KEY_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 SEAL_VALID_SECONDS = 300  # the server refuses an older sealed session
 CONFIG_FORMAT_VERSION = 1
