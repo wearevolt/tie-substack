@@ -1,5 +1,5 @@
 #!/bin/bash
-# tie-substack installer (macOS), 0.9.1: ONE server entry for every client (0.6.0 adds Notes tools, 0.7.0 stats tools, 0.8.0 the dedicated window).
+# tie-substack installer (macOS), 0.10.0: ONE server entry for every client (0.6.0 adds Notes tools, 0.7.0 stats tools, 0.8.0 the dedicated window).
 # Since 0.9.0 the Claude Desktop extension (tie-substack.mcpb) replaces it; kept one release for --to-extension and rollback.
 #
 #   1. One-liner (no clone needed), server.py is fetched from GitHub:
@@ -43,7 +43,7 @@ warn() { printf '  \033[33m!\033[0m %s\n' "$*"; }
 fail() { printf '  \033[31m✗\033[0m %s\n' "$*"; }
 pause() { case "$0" in *.command) read -r -p "Press Enter to close..." _;; esac; }
 
-bold "tie-substack installer (0.9.1)"
+bold "tie-substack installer (0.10.0)"
 echo
 mkdir -p "$INSTALL_DIR"
 chmod 700 "$INSTALL_DIR"
@@ -97,10 +97,10 @@ else
   ok "venv exists: $VENV"
 fi
 if [ -x "$UV" ]; then
-  uv_run pip install --python "$VENV/bin/python3" 'python-substack>=0.3.0,<0.5' pycookiecheat websocket-client \
+  uv_run pip install --python "$VENV/bin/python3" 'python-substack>=0.3.0,<0.5' pycookiecheat websocket-client 'pynacl>=1.5.0' \
     && ok "dependencies installed with uv" || { fail "dependency install failed"; exit 1; }
 else
-  "$VENV/bin/pip" install -q --upgrade pip 'python-substack>=0.3.0,<0.5' pycookiecheat websocket-client \
+  "$VENV/bin/pip" install -q --upgrade pip 'python-substack>=0.3.0,<0.5' pycookiecheat websocket-client 'pynacl>=1.5.0' \
     && ok "dependencies installed" || { fail "pip install failed"; exit 1; }
 fi
 PYV="$VENV/bin/python3"

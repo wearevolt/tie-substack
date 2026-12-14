@@ -77,7 +77,12 @@ cookie source and the pinned identity.
 The cookie is a full-access credential for the Substack account that owns the session:
 treat the session files like passwords.
 
-## Install (macOS and Windows, 0.9.1)
+`export_session` (0.10.0) is the one way a session leaves this computer: sealed with the
+public key of the marketing server's session store that this server carries, so only that
+server opens it. The key is never a tool argument. `TIE_SUBSTACK_SEAL_KEY`
+(`<key id>:<base64 public key>`) points it at another store, a test server's.
+
+## Install (macOS and Windows, 0.10.0)
 
 A Claude Desktop extension, no Python or terminal needed: download
 [`tie-substack.mcpb`](https://github.com/wearevolt/tie-substack/releases/latest/download/tie-substack.mcpb)
@@ -127,6 +132,7 @@ installing a newer extension over the old one keeps every client.
 | probe | `clients_status` | Per client: bound?, session valid / expired / missing, identity matches?, publication reachable?, `logged_in_as`. The readiness signal (`--check-clients` in the installer). |
 | probe | `bind_client` | Bind a cookie source (`dedicated: true`, a window of its own read through DevTools, the default; or, macOS only, `profile` / `cookie_file`; `user_data_dir` for a dedicated browser) and pin `act_as`. Switching to a different identity needs `confirm_switch`; an account already pinned to another client needs `confirm_shared_identity`. |
 | probe | `refresh_session` | Re-read the bound source, validate against publication and pin, store. A dedicated window without a login: opens it, `login_needed` + `tell_user`. |
+| probe | `export_session` | Seal the client's live session for the marketing server's session store: `sealed_session` (`v1.<key id>.<sealed box>`), opened only by the server's private key, accepted once within 5 minutes. A dead session, another account's or one without access is refused. |
 | publication | `get_publication_settings` | Paid subscriptions?, sections, existing tags, unavailable values. Call before offering choices. |
 | publication | `create_draft` | Draft from Markdown with the **slug pinned** + explicit settings → `draft_id`, `slug`, `post_url`, `editor_url`, settings **as stored**. |
 | publication | `update_post_settings` / `apply_tags` / `set_slug` | Fix settings, attach tags (new ones only with `allow_new`), change the slug. |
