@@ -69,8 +69,6 @@ sealed. Needs pynacl.
 
 Env:
   TIE_SUBSTACK_HOME        registry home (default ~/.tie-substack); tests point it at a temp dir
-  TIE_SUBSTACK_SEAL_KEY    "<key id>:<base64 public key>" of another session store (a test
-                           server's), in place of the built-in key
   TIE_SUBSTACK_CLIENT +    an explicit substack.sid for exactly that client (CI-style setups);
   SUBSTACK_SESSION_TOKEN   ignored for every other client
 
@@ -104,10 +102,6 @@ from datetime import datetime, timezone
 
 SERVER_NAME = "tie-substack"
 SERVER_VERSION = "0.10.0"
-# Public keys of the marketing server's session store, by key id; export_session seals for
-# SEAL_KEY_ID. Public by nature: they seal, only the server's private key opens.
-SEAL_KEYS = {"k1": "2GHsrTLDSzgBGcAva5VkVbHFmSw2LgmtCYHQ98nwOC8="}
-SEAL_KEY_ID = "k1"
 SEAL_KEY_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 SEAL_VALID_SECONDS = 300  # the server refuses an older sealed session
 CONFIG_FORMAT_VERSION = 1
@@ -724,25 +718,18 @@ def same_account(probe, rec):
     return identity_matches(probe, pin)
 
 
-def seal_key():
-    """(key id, 32-byte public key) export_session seals for: TIE_SUBSTACK_SEAL_KEY when set,
-    else the built-in one. Never taken from a tool argument."""
-    raw = os.environ.get("TIE_SUBSTACK_SEAL_KEY", "").strip()
-    if raw:
-        key_id, _, encoded = raw.partition(":")
-        where = "TIE_SUBSTACK_SEAL_KEY"
-    elif SEAL_KEY_ID:
-        key_id, encoded, where = SEAL_KEY_ID, SEAL_KEYS.get(SEAL_KEY_ID) or "", "the built-in key"
-    else:
-        raise ClientError(
-            "this tie-substack carries no key of the marketing server's session store; update the "
-            "extension (nothing was sealed)")
+def parse_seal_key(raw):
+    """(key id, 32-byte public key) from the marketing server's `<key id>:<base64>`; this
+    server carries no key of its own."""
+    key_id, _, encoded = (raw if isinstance(raw, str) else "").strip().partition(":")
     try:
         key = base64.b64decode(encoded, validate=True)
     except ValueError:
         key = b""
     if not SEAL_KEY_ID_RE.fullmatch(key_id) or len(key) != 32:
-        raise ClientError('%s is not "<key id>:<base64 of a 32-byte public key>"; nothing was sealed' % where)
+        raise ClientError(
+            'seal_key is not "<key id>:<base64 of a 32-byte public key>"; pass the seal_key the '
+            "marketing server's session key tool returned (nothing was sealed)")
     return key_id, key
 
 
@@ -1659,8 +1646,11 @@ TOOLS = [
     {
         "name": "export_session",
         "scope": "probe",
-        "description": "Seal the client's live Substack session for the marketing server's session store and return it as `sealed_session` (only the server can open it; the cookie value is never returned). The session is checked first (one re-read of the bound cookie source when the stored one is dead) and a dead one, another account's or one without access to the publication is refused, nothing sealed. Pass `sealed_session` unchanged to the marketing server's session tool within 5 minutes; it is accepted once. Do not show it to the user or write it to a file.",
-        "inputSchema": _schema(dict(CLIENT_PROP), ["client"]),
+        "description": "Seal the client's live Substack session for the marketing server's session store and return it as `sealed_session` (only the server can open it; the cookie value is never returned). `seal_key` is the value the marketing server's session key tool returned, unchanged. The session is checked first (one re-read of the bound cookie source when the stored one is dead) and a dead one, another account's or one without access to the publication is refused, nothing sealed. Pass `sealed_session` unchanged to the marketing server's session tool within 5 minutes; it is accepted once. Do not show it to the user or write it to a file.",
+        "inputSchema": _schema(dict(CLIENT_PROP, seal_key={
+            "type": "string",
+            "description": "`<key id>:<base64 public key>` from the marketing server's session key tool, for this same client.",
+        }), ["client", "seal_key"]),
     },
     # ---- publication scope (full client, after the expected_publication check)
     {
@@ -2133,7 +2123,7 @@ def tool_export_session(args, facade):
     act_as = (rec.get("act_as") or "").strip()
     if not act_as:
         raise ClientError("client %r is unbound; run bind_client first" % slug)
-    key_id, key = seal_key()
+    key_id, key = parse_seal_key(args.get("seal_key"))
     cookies, cf, reread = facade.stored_cookies(), None, False
     ok, probe = facade.identity(cookies)
     if not ok and source and not env_override_for(slug) and probe.get("reason") in ("no_session", "session_invalid"):
