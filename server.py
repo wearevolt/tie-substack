@@ -14,7 +14,8 @@ It exists so the tie-social skill can run its Substack leg from Claude surfaces
     publication URL, the bound cookie source (a standard browser profile or a dedicated
     user-data dir) and the pinned identity (`act_as`).
   - One session per client (~/.tie-substack/sessions/<slug>.json, 0600). Values never
-    leave this process: tools report cookie NAMES, handles and outcomes only.
+    leave this process: tools report cookie NAMES, handles and outcomes only (since 0.10.0
+    export_session hands out the session sealed for the marketing server, never the value).
   - Every Substack-facing tool takes `client`; there is no "current client". Every
     publication-scoped tool also takes `expected_publication`: before the handler runs
     the dispatcher compares the canonical host of that value, the registry's publication
@@ -62,6 +63,10 @@ so it does not run beside the extension.
 (confirm_shared_identity overrides); `client` asks the model to ask when none is named;
 refresh_session reopens a dedicated window that lost its login (login_needed + tell_user).
 
+0.10.0: export_session seals a client's live session for the marketing server's session store
+(`v1.<key id>.<sealed box>`, opened only by the server's private key); a dead session is never
+sealed. Needs pynacl.
+
 Env:
   TIE_SUBSTACK_HOME        registry home (default ~/.tie-substack); tests point it at a temp dir
   TIE_SUBSTACK_CLIENT +    an explicit substack.sid for exactly that client (CI-style setups);
@@ -75,8 +80,8 @@ CLI (used by install.command for the 0.4 -> 0.5 migration; offline except check-
   server.py remove-entry --desktop-config PATH    (install.command --to-extension, 0.9.0)
 
 Protocol: MCP over stdio, newline-delimited JSON-RPC 2.0. Requires: python-substack,
-websocket-client (the dedicated window, cookie source `cdp`); pycookiecheat optional, macOS
-(an explicit browser profile or cookie file).
+websocket-client (the dedicated window, cookie source `cdp`), pynacl (export_session);
+pycookiecheat optional, macOS (an explicit browser profile or cookie file).
 """
 
 import base64
@@ -84,6 +89,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -95,7 +101,9 @@ import urllib.request
 from datetime import datetime, timezone
 
 SERVER_NAME = "tie-substack"
-SERVER_VERSION = "0.9.1"
+SERVER_VERSION = "0.10.0"
+SEAL_KEY_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+SEAL_VALID_SECONDS = 300  # the server refuses an older sealed session
 CONFIG_FORMAT_VERSION = 1
 
 AUDIENCE_VALUES = ("everyone", "only_free", "only_paid", "founding")
@@ -708,6 +716,39 @@ def same_account(probe, rec):
     if pinned_id is not None and live_id is not None:
         return str(pinned_id) == str(live_id)
     return identity_matches(probe, pin)
+
+
+def parse_seal_key(raw):
+    """(key id, 32-byte public key) from the marketing server's `<key id>:<base64>`; this
+    server carries no key of its own."""
+    key_id, _, encoded = (raw if isinstance(raw, str) else "").strip().partition(":")
+    try:
+        key = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        key = b""
+    if not SEAL_KEY_ID_RE.fullmatch(key_id) or len(key) != 32:
+        raise ClientError(
+            'seal_key is not "<key id>:<base64 of a 32-byte public key>"; pass the seal_key the '
+            "marketing server's session key tool returned (nothing was sealed)")
+    return key_id, key
+
+
+def seal_session(key_id, key, client, sid, probe, publication):
+    """`v1.<key id>.<base64url sealed box>` over the session, whose it is and the publication
+    host it was checked for; the form the server's session store opens."""
+    try:
+        from nacl.public import PublicKey, SealedBox  # noqa: PLC0415
+    except ImportError as e:
+        raise RuntimeError(
+            "pynacl is not installed in the server's environment, so a session cannot be sealed; "
+            "update the tie-substack extension (or re-run install.command)") from e
+    payload = json.dumps({
+        "client": client, "user_id": probe.get("user_id"), "handle": probe.get("handle"),
+        "publication": publication, "sid": sid,
+        "issued_at": datetime.now(timezone.utc).isoformat(), "nonce": secrets.token_hex(16),
+    }).encode("utf-8")
+    sealed = SealedBox(PublicKey(key)).encrypt(payload)
+    return "v1.%s.%s" % (key_id, base64.urlsafe_b64encode(sealed).decode("ascii"))
 
 
 def backfill_user_id(slug, rec, probe):
@@ -1602,6 +1643,15 @@ TOOLS = [
         "description": "Re-read the client's bound cookie source, validate the session against the publication and the pinned identity, store it. Routine after a Substack logout/expiry; refuses for an unbound client (bind_client first). When the client's dedicated window has no login, it opens that window and answers status=login_needed: relay its `tell_user` word for word and call refresh_session again when the user replies done. Names only, never values.",
         "inputSchema": _schema(dict(CLIENT_PROP), ["client"]),
     },
+    {
+        "name": "export_session",
+        "scope": "probe",
+        "description": "Seal the client's live Substack session for the marketing server's session store and return it as `sealed_session` (only the server can open it; the cookie value is never returned). `seal_key` is the value the marketing server's session key tool returned, unchanged. The session is checked first (one re-read of the bound cookie source when the stored one is dead) and a dead one, another account's or one without access to the publication is refused, nothing sealed. Pass `sealed_session` unchanged to the marketing server's session tool within 5 minutes; it is accepted once. Do not show it to the user or write it to a file.",
+        "inputSchema": _schema(dict(CLIENT_PROP, seal_key={
+            "type": "string",
+            "description": "`<key id>:<base64 public key>` from the marketing server's session key tool, for this same client.",
+        }), ["client", "seal_key"]),
+    },
     # ---- publication scope (full client, after the expected_publication check)
     {
         "name": "get_publication_settings",
@@ -2067,6 +2117,51 @@ def tool_refresh_session(args, facade):
     })
 
 
+def tool_export_session(args, facade):
+    slug, rec = facade.slug, facade.record
+    source = rec.get("cookie_source")
+    act_as = (rec.get("act_as") or "").strip()
+    if not act_as:
+        raise ClientError("client %r is unbound; run bind_client first" % slug)
+    key_id, key = parse_seal_key(args.get("seal_key"))
+    cookies, cf, reread = facade.stored_cookies(), None, False
+    ok, probe = facade.identity(cookies)
+    if not ok and source and not env_override_for(slug) and probe.get("reason") in ("no_session", "session_invalid"):
+        # The stored session is dead: one re-read of the bound source, as get_api does.
+        try:
+            cookies, cf = facade.read_source(source)
+        except NoLoginInWindow:
+            cookies = {}
+        ok, probe = facade.identity(cookies)
+        reread = True
+    if not ok and probe.get("reason") == "rate_limited":
+        raise rate_limited_error(slug, "the session check", "export_session")
+    if not ok:
+        raise ClientError(
+            "client %r has no live Substack session (%s); run refresh_session, then export_session "
+            "again. Nothing was sealed" % (slug, probe.get("reason")))
+    if not facade.reaches(probe):
+        raise ClientError(
+            "the session of client %r (%s) does not reach %r (reaches: %s); nothing was sealed"
+            % (slug, probe.get("handle"), facade.subdomain(), accessible_publications(probe)))
+    if not same_account(probe, rec):
+        raise ClientError(
+            "the session of client %r is logged in as %r, not the pinned act_as=%r; nothing was "
+            "sealed. Run refresh_session" % (slug, probe.get("handle"), act_as))
+    if reread:
+        facade.persist(cookies, probe, cf)
+    return text_result({
+        "client": slug, "publication": facade.subdomain(), "act_as": act_as,
+        "logged_in_as": probe.get("handle"), "seal_key_id": key_id,
+        "sealed_session": seal_session(key_id, key, slug, cookies["substack.sid"], probe,
+                                       "%s.substack.com" % facade.subdomain()),
+        "valid_for_seconds": SEAL_VALID_SECONDS,
+        "next": "pass sealed_session unchanged to the marketing server's session tool for this client "
+                "within %d minutes; it is accepted once. Do not show it to the user or write it to a "
+                "file" % (SEAL_VALID_SECONDS // 60),
+    })
+
+
 # ---------------------------------------------------------------- publication tools
 
 
@@ -2477,6 +2572,7 @@ TOOL_HANDLERS = {
     "clients_status": tool_clients_status,
     "bind_client": tool_bind_client,
     "refresh_session": tool_refresh_session,
+    "export_session": tool_export_session,
     "get_publication_settings": tool_get_publication_settings,
     "create_draft": tool_create_draft,
     "update_post_settings": tool_update_post_settings,

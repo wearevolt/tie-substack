@@ -8,7 +8,7 @@
 #                                 name keeps .../releases/latest/download/tie-substack.mcpb stable)
 set -euo pipefail
 
-DEPS=('python-substack>=0.3.0,<0.5' 'websocket-client' "pycookiecheat; sys_platform == 'darwin'")
+DEPS=('python-substack>=0.3.0,<0.5' 'websocket-client' 'pynacl>=1.5.0' "pycookiecheat; sys_platform == 'darwin'")
 
 cd "$(dirname "$0")"
 VERSION="$(python3 -c 'import re,sys; print(re.search(r"^SERVER_VERSION = \"([^\"]+)\"", open("server.py").read(), re.M).group(1))')"

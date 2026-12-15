@@ -584,6 +584,81 @@ check("beta's stored session unchanged", srv.load_session("beta")["cookies"]["su
 PROFILE_COOKIES[os.path.join(std, "Default", "Cookies")] = {"substack.sid": "sid-beta"}
 r = payload(srv.dispatch_tool("refresh_session", {"client": "beta"}))
 check("refresh_session ok", (r["session"], r["logged_in_as"]), ("valid", "beta-owner"))
+
+print("export_session (0.10.0)")
+# A stand-in for pynacl: "sealed" is the key and the payload, so the checks can read what was sealed.
+_nacl, _nacl_public = types.ModuleType("nacl"), types.ModuleType("nacl.public")
+_nacl_public.PublicKey = lambda raw: raw
+_nacl_public.SealedBox = lambda key: types.SimpleNamespace(encrypt=lambda payload: key + payload)
+sys.modules["nacl"], sys.modules["nacl.public"] = _nacl, _nacl_public
+SEAL_PUB = bytes(range(32))
+
+
+def unseal(text):
+    version, key_id, body = text.split(".")
+    raw = srv.base64.urlsafe_b64decode(body)
+    return version, key_id, raw[:32], json.loads(raw[32:])
+
+
+SEAL_KEY = "t1:" + srv.base64.b64encode(SEAL_PUB).decode()
+
+
+def export():
+    return srv.dispatch_tool("export_session", {"client": "beta", "seal_key": SEAL_KEY})
+
+
+check("the source carries no key", [n for n in dir(srv) if n.startswith("SEAL_KEY") and n != "SEAL_KEY_ID_RE"], [])
+os.environ["TIE_SUBSTACK_SEAL_KEY"] = SEAL_KEY
+for bad in (None, 7, "", "k1", "k1:not-base64!", "k.1:" + srv.base64.b64encode(SEAL_PUB).decode(),
+            "k1:" + srv.base64.b64encode(b"short").decode(), "k1\n:" + srv.base64.b64encode(SEAL_PUB).decode()):
+    raises("a missing or malformed key is refused, and the environment supplies none: %r" % (str(bad).split(":")[0],),
+           lambda: srv.dispatch_tool("export_session", {"client": "beta", "seal_key": bad}), srv.ClientError,
+           ["seal_key", "nothing was sealed"])
+del os.environ["TIE_SUBSTACK_SEAL_KEY"]
+srv.update_client("beta", act_as_user_id=None)
+BY_SID["sid-beta"][1]["user_id"] = 502
+out = export()
+r = payload(out)
+version, key_id, sealed_for, inner = unseal(r["sealed_session"])
+check("export_session: the form and the key", (version, key_id, sealed_for == SEAL_PUB, r["seal_key_id"]), ("v1", "t1", True, "t1"))
+check("export_session: what is sealed",
+      ({k: inner[k] for k in ("client", "user_id", "handle", "publication", "sid")}, sorted(inner)),
+      ({"client": "beta", "user_id": 502, "handle": "beta-owner",
+        "publication": "beta.substack.com", "sid": "sid-beta"},
+       ["client", "handle", "issued_at", "nonce", "publication", "sid", "user_id"]))
+check("export_session: the answer names the session, never its value outside the sealed text",
+      ("sid-beta" in out["content"][0]["text"].replace(r["sealed_session"], ""), r["logged_in_as"], r["valid_for_seconds"]),
+      (False, "beta-owner", 300))
+check("export_session: two exports of one session differ (nonce)",
+      payload(export())["sealed_session"] == r["sealed_session"], False)
+srv.save_session("beta", {"substack.sid": "sid-stale"})
+r = payload(export())
+check("export_session: a dead stored session is re-read from the source, sealed and stored",
+      (unseal(r["sealed_session"])[3]["sid"], srv.load_session("beta")["cookies"]["substack.sid"]), ("sid-beta", "sid-beta"))
+srv.save_session("beta", {"substack.sid": "sid-stale"})
+PROFILE_COOKIES[os.path.join(std, "Default", "Cookies")] = {"substack.sid": "sid-stale"}
+raises("export_session: a dead session is never sealed",
+       lambda: export(), srv.ClientError, ["no live", "refresh_session", "Nothing was sealed"])
+srv.save_session("beta", {"substack.sid": "sid-both"})
+raises("export_session: another account's session is refused",
+       lambda: export(), srv.ClientError, ["agency", "beta-owner", "nothing was sealed"])
+srv.save_session("beta", {"substack.sid": "sid-alpha"})
+raises("export_session: a session that does not reach the publication is refused",
+       lambda: export(), srv.ClientError, ["does not reach", "nothing was sealed"])
+raises("export_session on an unbound client refused", lambda: (srv.update_client("beta", act_as=None),
+       export()), srv.ClientError, ["unbound"])
+check("export_session requires the client and the key",
+      sorted(next(t for t in srv.TOOLS if t["name"] == "export_session")["inputSchema"]["required"]), ["client", "seal_key"])
+sys.modules["nacl.public"] = None
+srv.update_client("beta", act_as="beta-owner")
+srv.save_session("beta", {"substack.sid": "sid-beta"})
+raises("without pynacl the fix is named", lambda: export(), RuntimeError, ["pynacl"])
+del sys.modules["nacl"], sys.modules["nacl.public"]
+del BY_SID["sid-beta"][1]["user_id"]
+srv.update_client("beta", act_as="beta-owner", act_as_user_id=None)
+PROFILE_COOKIES[os.path.join(std, "Default", "Cookies")] = {"substack.sid": "sid-beta"}
+srv.save_session("beta", {"substack.sid": "sid-beta"}, {"handle": "beta-owner"})
+srv.reset_api()
 st = payload(srv.dispatch_tool("clients_status", {}))
 check("status after binding: both ready", (st["all_ready"], [r["ready"] for r in st["clients"]]), (True, [True, True]))
 st1 = payload(srv.dispatch_tool("clients_status", {"client": "alpha"}))
@@ -1629,7 +1704,7 @@ for name, fn in _cdp.items():
     setattr(srv, name, fn)
 
 print("registration & version")
-check("server version", srv.SERVER_VERSION, "0.9.1")
+check("server version", srv.SERVER_VERSION, "0.10.0")
 sys.modules["pycookiecheat"] = None  # an extension without it (Windows): import fails
 raises("without pycookiecheat the fix is the dedicated window", srv.import_pycookiecheat, RuntimeError, ["dedicated: true"])
 sys.modules["pycookiecheat"] = fake_pcc
